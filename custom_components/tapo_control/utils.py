@@ -75,6 +75,7 @@ from .const import (
     UPDATE_INTERVAL_BATTERY,
     UPDATE_INTERVAL_BATTERY_DEFAULT,
 )
+from .media_port import waiting_for_media_port
 from .onvif_events import TapoEventManager, TapoOnvifCamera
 
 ALARM_CONFIG_TYPES = ("getAlarm", "getAlarmConfig", "getAlertConfig")
@@ -1291,8 +1292,19 @@ async def getRecording(
         all_recordings_count = (
             len(allRecordings) if totalRecordingCount is False else totalRecordingCount
         )
+        statusCallback = processDownloadStatus(
+            hass,
+            entry_id,
+            entryData,
+            date,
+            all_recordings_count,
+            recordingCount if recordingCount is not False else False,
+            progress_callback=progress_callback,
+        )
         downloader = Downloader(
-            tapo,
+            waiting_for_media_port(
+                tapo, lambda: statusCallback("Waiting for camera media port")
+            ),
             startDate,
             endDate,
             timeCorrection,
@@ -1305,17 +1317,7 @@ async def getRecording(
 
         entryData["isDownloadingStream"] = True
         try:
-            downloadedFile = await downloader.downloadFile(
-                processDownloadStatus(
-                    hass,
-                    entry_id,
-                    entryData,
-                    date,
-                    all_recordings_count,
-                    recordingCount if recordingCount is not False else False,
-                    progress_callback=progress_callback,
-                )
-            )
+            downloadedFile = await downloader.downloadFile(statusCallback)
         finally:
             entryData["isDownloadingStream"] = False
 

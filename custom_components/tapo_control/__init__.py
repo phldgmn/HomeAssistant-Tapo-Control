@@ -116,6 +116,7 @@ from datetime import timedelta
 
 from .utils import getColdFiles, getRecording
 from .media_source import TapoMediaView
+from .media_port import SYNC_PAUSE_SECONDS, MediaPortUnavailable
 from .migrations.v27_onvif_unique_ids import async_migrate_onvif_unique_ids
 from .migrations.v29_onvif_duplicate_entities import (
     async_detach_duplicate_onvif_entities,
@@ -1209,6 +1210,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
                 and (syncTask is None or syncTask.done())
                 and (manualTask is None or manualTask.done())
                 and not device.get("thumbnailPreloadRunning")
+                and datetime.datetime.utcnow().timestamp()
+                >= device.get("mediaSyncPausedUntil", 0)
                 and device["isDownloadingStream"]
                 is False  # prevent breaking user manual upload
             ):
@@ -1312,6 +1315,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
                                                     LOGGER.info(err)
                                                 else:
                                                     LOGGER.warning(err)
+                                            except MediaPortUnavailable:
+                                                # The other recordings would wait in vain too.
+                                                device["mediaSyncPausedUntil"] = (
+                                                    datetime.datetime.utcnow().timestamp()
+                                                    + SYNC_PAUSE_SECONDS
+                                                )
+                                                raise
                                             except Exception as err:
                                                 device["runningMediaSync"] = False
                                                 LOGGER.error(err)
