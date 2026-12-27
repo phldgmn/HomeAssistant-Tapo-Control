@@ -1,0 +1,82 @@
+name: Upstream sync
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: upstream-sync
+
+jobs:
+  sync:
+    # Only the fork syncs; this file must do nothing if it ever reaches upstream.
+    if: github.repository != 'JurajNyiri/HomeAssistant-Tapo-Control'
+    runs-on: ubuntu-latest
+    env:
+      UPSTREAM: JurajNyiri/HomeAssistant-Tapo-Control
+      # Without this, gh in a fork may act on the parent repository.
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Merge latest upstream release and publish fork release
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # releases/latest never returns pre-releases or drafts.
+          tag=$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)
+          version="$tag.1"
+          if gh release view "$version" >/dev/null 2>&1; then
+            echo "$version is already published."
+            exit 0
+          fi
+
+          git fetch --no-tags "https://github.com/$UPSTREAM.git" "refs/tags/$tag"
+          upstream_sha=$(git rev-parse 'FETCH_HEAD^{commit}')
+
+          if ! git merge-base --is-ancestor "$upstream_sha" HEAD; then
+            branch="upstream/$tag"
+            state=$(gh pr list --head "$branch" --state all --json state --jq '.[0].state // ""')
+            if [ "$state" = "CLOSED" ]; then
+              echo "The PR for $tag was closed without merging; skipping."
+              exit 0
+            fi
+            if [ -z "$state" ]; then
+              git push origin "$upstream_sha:refs/heads/$branch"
+              gh pr create --base main --head "$branch" \
+                --title "Merge upstream release $tag" \
+                --body "https://github.com/$UPSTREAM/releases/tag/$tag"
+            fi
+            if ! git merge --no-ff -m "Merge upstream release $tag" "$upstream_sha"; then
+              echo "::warning::$tag conflicts with main. Resolve the PR by hand; the next run publishes the release."
+              exit 0
+            fi
+          fi
+
+          python3 -m compileall -q custom_components/tapo_control
+          # Pushing the merge commit also marks the PR as merged.
+          git push origin HEAD:main
+
+          # A tag without a release means an earlier run stopped halfway.
+          if ! git ls-remote --exit-code origin "refs/tags/$version" >/dev/null; then
+            # The fork version lives only in the tagged commit, so main never
+            # conflicts with upstream's own version bumps.
+            git checkout --detach
+            sed -i -E "s/(\"version\": *\")[^\"]*/\1$version/" custom_components/tapo_control/manifest.json
+            git commit -m "Release $version" custom_components/tapo_control/manifest.json
+            git tag "$version"
+            git push origin "refs/tags/$version"
+          fi
+          gh release create "$version" --verify-tag --title "$version" \
+            --notes "Based on upstream release https://github.com/$UPSTREAM/releases/tag/$tag"
